@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Service Call Console</title>
+<script src="https://cdn.tailwindcss.com"></script>
+
+<style>
+body{
+  background:#0f1115;
+  font-family: system-ui, -apple-system, sans-serif;
+}
+
+.btn-primary{
+  background:#d4d4d4;
+  color:#111;
+  border-radius:10px;
+  padding:10px;
+  transition:.2s;
+}
+.btn-primary:hover{background:#e5e5e5;}
+
+.btn-secondary{
+  background:#1f2329;
+  border-radius:10px;
+  padding:10px;
+}
+.btn-secondary:hover{background:#2b3038;}
+
+.btn-danger{
+  background:#7f1d1d;
+  border-radius:10px;
+  padding:10px;
+}
+.btn-danger:hover{background:#991b1b;}
+</style>
+</head>
+
+<body class="flex items-center justify-center min-h-screen text-neutral-200">
+
+<div id="console"
+ class="w-[560px] bg-neutral-900 border border-neutral-800 rounded-2xl shadow-xl p-8 space-y-6">
+
+  <!-- HEADER -->
+  <div class="flex justify-between items-center">
+    <div>
+      <h2 class="text-lg font-semibold tracking-wide">Service Call Console</h2>
+      <p class="text-xs text-neutral-400">AI Monitoring Interface</p>
+    </div>
+
+    <div id="statusBadge"
+      class="px-3 py-1 text-xs rounded-md bg-neutral-800 text-neutral-300">
+      IDLE
+    </div>
+  </div>
+
+  <!-- TIMER -->
+  <div id="timer" class="text-center text-sm text-neutral-400">00:00</div>
+
+  <!-- FREQUENCY VISUALISER -->
+  <div class="border border-neutral-800 rounded-xl bg-black p-2">
+    <canvas id="visualizer" height="90" class="w-full hidden"></canvas>
+  </div>
+
+  <!-- AI SUCCESS -->
+  <div id="aiStatus"
+    class="hidden flex items-center justify-center gap-2 text-sm text-neutral-300">
+
+    <svg id="tickIcon" class="w-5 h-5 scale-0 transition-all duration-500"
+      viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
+      <path d="M5 13l4 4L19 7"/>
+    </svg>
+
+    <span>Analysis completed</span>
+  </div>
+
+  <!-- CONTROLS -->
+  <div class="grid grid-cols-2 gap-3">
+
+    <button onclick="startRecording()" class="btn-primary">
+      Start Recording
+    </button>
+
+    <button onclick="pauseRecording()" class="btn-secondary">
+      Pause / Resume
+    </button>
+
+    <button onclick="stopRecording()" class="btn-secondary">
+      Stop
+    </button>
+
+    <button id="sendBtn" onclick="sendRecording()" class="btn-primary">
+      Send to AI
+    </button>
+
+    <button onclick="startNewCall()" class="col-span-2 btn-danger">
+      Start New Call
+    </button>
+
+  </div>
+
+  <audio id="preview" controls class="w-full hidden"></audio>
+
+</div>
+
+<script>
+let recorder, stream;
+let audioChunks=[];
+let audioBlob=null;
+
+let audioContext, analyser, animationId;
+let seconds=0, timerInterval;
+
+const webhookURL="http://localhost:5678/webhook/Democall";
+
+const canvas=document.getElementById("visualizer");
+const ctx=canvas.getContext("2d");
+
+/* STATUS */
+function setStatus(text){
+  document.getElementById("statusBadge").innerText=text.toUpperCase();
+}
+
+/* TIMER */
+function startTimer(){
+  seconds=0;
+  timerInterval=setInterval(()=>{
+    seconds++;
+    const m=String(Math.floor(seconds/60)).padStart(2,"0");
+    const s=String(seconds%60).padStart(2,"0");
+    document.getElementById("timer").innerText=`${m}:${s}`;
+  },1000);
+}
+function stopTimer(){clearInterval(timerInterval);}
+
+/* FREQUENCY VISUALISER (WORKING VERSION) */
+function startVisualizer(stream){
+
+  canvas.classList.remove("hidden");
+
+  audioContext=new AudioContext();
+  const source=audioContext.createMediaStreamSource(stream);
+
+  analyser=audioContext.createAnalyser();
+  analyser.fftSize=1024;
+  source.connect(analyser);
+
+  const bufferLength=analyser.frequencyBinCount;
+  const dataArray=new Uint8Array(bufferLength);
+
+  function draw(){
+    animationId=requestAnimationFrame(draw);
+
+    analyser.getByteFrequencyData(dataArray);
+
+    ctx.fillStyle="black";
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+
+    const barWidth=(canvas.width/bufferLength)*2;
+    let x=0;
+
+    for(let i=0;i<bufferLength;i++){
+      const barHeight=dataArray[i]/2;
+      ctx.fillStyle="#d4d4d4";
+      ctx.fillRect(
+        x,
+        canvas.height-barHeight,
+        barWidth,
+        barHeight
+      );
+      x+=barWidth+1;
+    }
+  }
+
+  draw();
+}
+
+function stopVisualizer(){
+  cancelAnimationFrame(animationId);
+  canvas.classList.add("hidden");
+}
+
+/* RECORDING */
+async function startRecording(){
+  stream=await navigator.mediaDevices.getUserMedia({audio:true});
+  recorder=new MediaRecorder(stream);
+
+  audioChunks=[];
+  recorder.ondataavailable=e=>audioChunks.push(e.data);
+
+  recorder.start();
+  startTimer();
+  startVisualizer(stream);
+  setStatus("Recording");
+}
+
+function pauseRecording(){
+  if(recorder.state==="recording"){
+    recorder.pause();
+    setStatus("Paused");
+  }else{
+    recorder.resume();
+    setStatus("Recording");
+  }
+}
+
+function stopRecording(){
+  recorder.stop();
+  stopTimer();
+  stopVisualizer();
+
+  recorder.onstop=()=>{
+    audioBlob=new Blob(audioChunks,{type:"audio/webm"});
+    const url=URL.createObjectURL(audioBlob);
+    const preview=document.getElementById("preview");
+    preview.src=url;
+    preview.classList.remove("hidden");
+    setStatus("Ready");
+  };
+}
+
+/* SEND */
+async function sendRecording(){
+  if(!audioBlob) return;
+
+  setStatus("Sending");
+
+  const formData=new FormData();
+  formData.append("file",audioBlob,"call.webm");
+
+  await fetch(webhookURL,{method:"POST",body:formData});
+
+  const box=document.getElementById("aiStatus");
+  const tick=document.getElementById("tickIcon");
+
+  box.classList.remove("hidden");
+  setTimeout(()=>{
+    tick.classList.remove("scale-0");
+    tick.classList.add("scale-100");
+  },100);
+
+  setStatus("Completed");
+}
+
+/* RESET */
+function startNewCall(){
+  if(stream) stream.getTracks().forEach(t=>t.stop());
+
+  audioChunks=[];
+  audioBlob=null;
+
+  stopTimer();
+  stopVisualizer();
+
+  document.getElementById("preview").classList.add("hidden");
+  document.getElementById("timer").innerText="00:00";
+  document.getElementById("aiStatus").classList.add("hidden");
+
+  setStatus("Idle");
+}
+</script>
+
+</body>
+</html>
